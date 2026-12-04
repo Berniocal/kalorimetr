@@ -13,8 +13,9 @@ const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/);
 assert(scriptMatch, 'Nepodařilo se najít hlavní <script> v prevody.html.');
 
 let code = scriptMatch[1];
-code = code.replace(/\nwireEvents\(\);\s*generateExamples\(\);\s*$/, '');
+code = code.replace(/\nrestoreSettingsFromAddress\(\);\s*wireEvents\(\);\s*generateExamples\(\);\s*$/, '');
 code += `\nglobalThis.__prevodyTestApi = {
+  readSharedSettings, sharedSettingsUrl, normalizeSharedSettings,
   getDefaultSettings: () => structuredClone(defaultSettings),
   setSettings: value => { settings = structuredClone(value); },
   getSettings: () => settings,
@@ -37,6 +38,7 @@ code += `\nglobalThis.__prevodyTestApi = {
 
 const sandbox = {
   console,
+  TextEncoder, TextDecoder, URLSearchParams, Uint8Array, atob, btoa,
   Math,
   Number,
   Intl,
@@ -417,3 +419,31 @@ for(const compoundMode of ['both','one']){
 
 console.log(`OK: ${generated} náhodně vygenerovaných příkladů prošlo kontrolami.`);
 console.log('Kontrolováno: povinná veličina, realistické SI profily, rychlost 3–45 m/s, max. 2 platné číslice, SŠ složené jednotky jedna/obě části, exp. tvar zadání po veličinách, dva výsledky na SŠ (běžný + exp.), znaménko exponentu podle směru převodu a |exponent| ≥ 3, bez zbytečného 10^0, exp. rozsah 10^-10 až 10^10, min/max jen pro běžná zadání, převod z viditelného čísla, limit výsledku, rozumné jednotky náboje a Energie* bez kalorií.');
+
+
+const shared = api.getDefaultSettings();
+shared.count = 8;
+shared.prefixes = ['µ','m','','k'];
+shared.quantitiesByMode.zs = ['hmotnost','cas'];
+shared.quantitiesByMode.ss = ['hmotnost','kapacita'];
+shared.exponentialQuantitiesByMode.ss = ['hmotnost','kapacita'];
+shared.compoundConversionByMode.ss = 'one';
+shared.numberSettingsByMode.zs = {minNumber:.25,maxNumber:50,niceInputByUnitSize:false};
+shared.resultLimitsByMode.ss = {enabled:false,maxIntegerDigits:9,maxDecimals:4};
+shared.ensureAllQuantitiesByMode.zs = false;
+shared.smallDecimals = 3;
+shared.mediumDecimals = 2;
+shared.largeDecimals = 1;
+shared.minJump = 4;
+for(const mode of ['zs','ss']){
+  shared.mode = mode;
+  const url = new URL(api.sharedSettingsUrl(shared));
+  assert.equal(url.pathname, '/pocitadla/prevody');
+  const decoded = api.readSharedSettings(url.hash);
+  assert(decoded.present);
+  assert.equal(JSON.stringify(decoded.value), JSON.stringify(shared), 'Sdílený odkaz musí vrátit celé nastavení včetně mikro a bez předpony.');
+}
+assert.equal(api.readSharedSettings('#nastaveni=bad!').value, null);
+assert.equal(api.readSharedSettings('#nastaveni='+'X'.repeat(9000)).value, null);
+assert.equal(api.readSharedSettings('#').present, false);
+assert.equal(JSON.stringify(api.normalizeSharedSettings({mode:'zs',quantitiesByMode:{zs:['cas','unknown']},prefixes:['wrong']} ).quantitiesByMode.zs),'["cas"]');

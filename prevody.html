@@ -83,6 +83,9 @@ p{line-height:1.45}
 .prefixCheck{justify-content:center;font-weight:700}
 .sep{height:1px;background:var(--line);margin:16px 0}
 .rightTools{position:fixed;right:14px;top:14px;z-index:5}
+.shareFallback{margin-top:8px;font-size:13px;color:var(--muted)}
+.shareFallback input{display:block;width:100%;margin-top:4px;padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:white}
+#shareSettingsStatus:empty{display:none}
 .copyState{font-size:13px;color:#286d60;min-height:18px;margin-top:8px}
 @media(max-width:850px){
   .app{grid-template-columns:1fr}
@@ -278,8 +281,14 @@ p{line-height:1.45}
 
     <div class="btnrow">
       <button class="btn" id="applySettings">Použít a vygenerovat</button>
+      <button class="btn" type="button" id="shareSettings">Zkopírovat odkaz na nastavení</button>
       <button class="btn" id="defaultsSettings">Vrátit výchozí nastavení</button>
     </div>
+    <div class="copyState" id="shareSettingsStatus" role="status"></div>
+    <label class="shareFallback" id="shareSettingsFallback" hidden>
+      Odkaz na nastavení zkopírujte ručně:
+      <input id="shareSettingsUrl" type="text" readonly spellcheck="false">
+    </label>
   </div>
 </div>
 
@@ -1326,6 +1335,84 @@ function positiveNumber(value, fallback){
   return n;
 }
 
+
+// Store only the generator preferences, never the exercises or results.
+const sharePage = 'https://bernio.cz/pocitadla/prevody';
+const shareKey = 'nastaveni';
+const shareVersion = 1;
+
+function normalizeSharedSettings(raw){
+  const next = structuredClone(defaultSettings);
+  const knownMode = modes.some(m => m.id === raw.mode);
+  if(!knownMode) return null;
+  next.mode = raw.mode;
+  const integer = (value, fallback, min, max) => Number.isInteger(value) ? clampInt(value, min, max) : fallback;
+  const positive = (value, fallback) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+  const flag = (value, fallback) => typeof value === 'boolean' ? value : fallback;
+  const known = (value, choices, fallback) => Array.isArray(value) ? choices.filter(i => value.includes(i)) : fallback;
+  next.count = integer(raw.count, next.count, 1, 60);
+  for(const key of ['smallDecimals','mediumDecimals','largeDecimals']){
+    next[key] = integer(raw[key], next[key], 0, 8);
+  }
+  next.minJump = [1,2,3,4,5,6].includes(raw.minJump) ? raw.minJump : next.minJump;
+  next.prefixes = known(raw.prefixes, prefixes.map(p => p.id), next.prefixes);
+  if(!next.prefixes.length) next.prefixes = [''];
+  const compound = raw.compoundConversionByMode?.ss;
+  if(compound === 'one' || compound === 'both') next.compoundConversionByMode.ss = compound;
+  for(const {id} of modes){
+    const choices = quantityMeta.filter(q => q.modes.includes(id)).map(q => q.id);
+    next.quantitiesByMode[id] = known(raw.quantitiesByMode?.[id], choices, next.quantitiesByMode[id]);
+    next.ensureAllQuantitiesByMode[id] = flag(raw.ensureAllQuantitiesByMode?.[id], next.ensureAllQuantitiesByMode[id]);
+    const n = raw.numberSettingsByMode?.[id], nn = next.numberSettingsByMode[id];
+    nn.minNumber = positive(n?.minNumber, nn.minNumber);
+    nn.maxNumber = positive(n?.maxNumber, nn.maxNumber);
+    if(nn.minNumber > nn.maxNumber) [nn.minNumber, nn.maxNumber] = [nn.maxNumber, nn.minNumber];
+    nn.niceInputByUnitSize = flag(n?.niceInputByUnitSize, nn.niceInputByUnitSize);
+    const r = raw.resultLimitsByMode?.[id], rr = next.resultLimitsByMode[id];
+    rr.enabled = flag(r?.enabled, rr.enabled);
+    rr.maxIntegerDigits = integer(r?.maxIntegerDigits, rr.maxIntegerDigits, 1, 15);
+    rr.maxDecimals = integer(r?.maxDecimals, rr.maxDecimals, 0, 20);
+  }
+  next.exponentialQuantitiesByMode.ss = known(raw.exponentialQuantitiesByMode?.ss,
+    next.quantitiesByMode.ss, next.exponentialQuantitiesByMode.ss.filter(id => next.quantitiesByMode.ss.includes(id)));
+  return next;
+}
+
+function sharedSettingsUrl(value){
+  const bytes = new TextEncoder().encode(JSON.stringify([shareVersion,normalizeSharedSettings(value)]));
+  const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  return sharePage + '#' + shareKey + '=' + token;
+}
+
+function readSharedSettings(hash){
+  const token = new URLSearchParams(hash.replace(/^#/,'')).get(shareKey);
+  if(token === null) return {present:false, value:null};
+  try{
+    if(!/^[A-Za-z0-9_-]{1,8192}$/.test(token)) throw Error('Neplatný odkaz.');
+    const bytes = Uint8Array.from(atob(token.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
+    const data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+    if(Array.isArray(data) && data[0] === shareVersion && data[1] && typeof data[1] === 'object'){
+      return {present:true,value:normalizeSharedSettings(data[1])};
+    }
+  }catch{}
+  return {present:true,value:null};
+}
+
+function syncSettingsAddress(){
+  const url = sharedSettingsUrl(settings);
+  // A downloaded HTML copy can share the public URL but cannot replace its own address.
+  if(location.origin === new URL(sharePage).origin) history.replaceState(history.state,'',url);
+  return url;
+}
+
+function restoreSettingsFromAddress(){
+  const shared = readSharedSettings(location.hash);
+  settings = shared.value || structuredClone(defaultSettings);
+  if(shared.present && !shared.value){
+    $('copyState').textContent = 'Odkaz na nastavení je neplatný. Použilo se výchozí nastavení.';
+  }
+}
+
 function renderModes(){
   $('modes').innerHTML = modes.map(m => `
     <button class="mode ${settings.mode === m.id ? 'active' : ''}" data-mode="${m.id}">
@@ -1334,9 +1421,11 @@ function renderModes(){
   `).join('');
   document.querySelectorAll('[data-mode]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if(settings.mode === btn.dataset.mode) return;
       settings.mode = btn.dataset.mode;
       answersVisible = false;
       generateExamples();
+      syncSettingsAddress();
     });
   });
 }
@@ -1418,6 +1507,8 @@ function renderAll(){
 
 function openSettings(){
   fillSettingsForm();
+  $('shareSettingsStatus').textContent = '';
+  $('shareSettingsFallback').hidden = true;
   $('settingsOverlay').classList.add('open');
   $('settingsOverlay').setAttribute('aria-hidden','false');
 }
@@ -1491,7 +1582,7 @@ function fillSettingsForm(){
   `).join('');
 }
 
-function applySettingsFromForm(){
+function applySettingsFromForm(keepOpen = false){
   settings.count = clampInt($('countInput').value, 1, 60);
   const numberSettings = numberSettingsForMode();
   numberSettings.minNumber = positiveNumber($('minNumberInput').value, 0.01);
@@ -1513,7 +1604,7 @@ function applySettingsFromForm(){
   const quantities = [...$('quantityChecks').querySelectorAll('input[data-role="quantity"]:checked')].map(i => i.value);
   settings.quantitiesByMode[settings.mode] = quantities;
   if(settings.mode === 'ss'){
-    settings.exponentialQuantitiesByMode.ss = [...$('quantityChecks').querySelectorAll('input[data-role="exp"]:checked')].map(i => i.dataset.qid);
+    settings.exponentialQuantitiesByMode.ss = [...$('quantityChecks').querySelectorAll('input[data-role="exp"]:checked:not(:disabled)')].map(i => i.dataset.qid);
   }
   settings.ensureAllQuantitiesByMode[settings.mode] = $('ensureAllQuantitiesInput').checked;
   if(settings.ensureAllQuantitiesByMode[settings.mode] && quantities.length > settings.count){
@@ -1522,8 +1613,27 @@ function applySettingsFromForm(){
   const chosenPrefixes = [...$('prefixChecks').querySelectorAll('input:checked')].map(i => i.value);
   settings.prefixes = chosenPrefixes.length ? chosenPrefixes : [''];
 
-  closeSettings();
+  if(!keepOpen) closeSettings();
   generateExamples();
+  return syncSettingsAddress();
+}
+
+async function copySettingsLink(){
+  const url = applySettingsFromForm(true);
+  fillSettingsForm();
+  const status = $('shareSettingsStatus'), fallback = $('shareSettingsFallback');
+  fallback.hidden = true;
+  status.textContent = '';
+  try{
+    if(!navigator.clipboard?.writeText) throw Error('Schránka není dostupná.');
+    await navigator.clipboard.writeText(url);
+    status.textContent = 'Odkaz zkopírován. Žákům otevře generátor s tímto nastavením.';
+  }catch{
+    $('shareSettingsUrl').value = url;
+    fallback.hidden = false;
+    $('shareSettingsUrl').focus();
+    $('shareSettingsUrl').select();
+  }
 }
 
 function copyText(kind){
@@ -1583,7 +1693,15 @@ function wireEvents(){
   $('settingsOverlay').addEventListener('click', e => {
     if(e.target === $('settingsOverlay')) closeSettings();
   });
-  $('applySettings').addEventListener('click', applySettingsFromForm);
+  $('applySettings').addEventListener('click', () => applySettingsFromForm());
+  $('shareSettings').addEventListener('click', copySettingsLink);
+  // A shared link can also be opened in an already running tab, changing just the hash.
+  window.addEventListener('hashchange', () => {
+    closeSettings();
+    $('copyState').textContent = '';
+    restoreSettingsFromAddress();
+    generateExamples();
+  });
   $('resultLimitEnabledInput').addEventListener('change', () => {
     const enabled = $('resultLimitEnabledInput').checked;
     $('resultMaxIntegerDigitsInput').disabled = !enabled;
@@ -1597,6 +1715,7 @@ function wireEvents(){
   });
 }
 
+restoreSettingsFromAddress();
 wireEvents();
 generateExamples();
 </script>
